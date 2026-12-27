@@ -5,6 +5,11 @@ const path = require('path');
 
 let mainWindow;
 
+// The updater downloads and runs the official installer. Only do that for an
+// installed copy (recognised by its uninstaller), never for portable or dev builds.
+const isInstalled = app.isPackaged &&
+  fs.existsSync(path.join(path.dirname(process.execPath), `Uninstall ${app.getName()}.exe`));
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1280,
@@ -36,6 +41,7 @@ function createWindow() {
 
   // Check for updates after window is ready
   mainWindow.webContents.once('did-finish-load', () => {
+    if (!isInstalled) return;
     console.log('Window loaded, checking for updates...');
     autoUpdater.checkForUpdatesAndNotify();
   });
@@ -113,6 +119,15 @@ autoUpdater.on('error', (error) => {
 
 // IPC handlers for UI updates
 ipcMain.handle('check-for-updates', () => {
+  if (!isInstalled) {
+    dialog.showMessageBox(mainWindow, {
+      type: 'info',
+      title: 'Portable Version',
+      message: 'The portable version does not update itself. New versions are on the GitHub releases page.',
+      buttons: ['OK']
+    });
+    return null;
+  }
   return autoUpdater.checkForUpdates();
 });
 

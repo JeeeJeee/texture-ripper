@@ -677,7 +677,7 @@ const LeftPanelManager = {
 
             getState: () => {
                 const images = bgImages.map(img => ({
-                    dataURL: SaveManager.imageToDataURL(img, 'image/jpeg', 0.92),
+                    dataURL: SaveManager.imageToDataURL(img),
                     x: img.x(),
                     y: img.y(),
                     width: img.width(),
@@ -693,6 +693,7 @@ const LeftPanelManager = {
                     const mids = group.midpoints.map(m => ({ x: m.x, y: m.y, locked: m.locked }));
                     polygons.push({
                         id: group._id,
+                        dirty: dirtyPolygons.has(group._id),
                         x: group.x(),
                         y: group.y(),
                         vertices: verts,
@@ -703,8 +704,15 @@ const LeftPanelManager = {
                 return { images, polygons };
             },
 
+            // Expects already decoded images (imgData.img).
+            // Returns a Map of saved polygon id -> id of the recreated polygon.
             loadState: (state) => {
+                const idMap = new Map();
+
                 // Clear existing
+                selectedGroup = null;
+                tr.nodes([]);
+                dirtyPolygons.clear();
                 bgImages.forEach(img => img.destroy());
                 bgImages.length = 0;
                 polygonLayer.find('.group').forEach(g => g.destroy());
@@ -714,25 +722,21 @@ const LeftPanelManager = {
                 // Restore images
                 if (state.images) {
                     state.images.forEach(imgData => {
-                        const img = new Image();
-                        img.onload = () => {
-                            const konvaImg = new Konva.Image({
-                                x: imgData.x,
-                                y: imgData.y,
-                                image: img,
-                                width: imgData.width,
-                                height: imgData.height,
-                                scaleX: imgData.scaleX || 1,
-                                scaleY: imgData.scaleY || 1,
-                                rotation: imgData.rotation || 0,
-                                draggable: !imagesLocked
-                            });
-                            bgLayer.add(konvaImg);
-                            bgImages.push(konvaImg);
-                            bgLayer.batchDraw();
-                        };
-                        img.src = imgData.dataURL;
+                        const konvaImg = new Konva.Image({
+                            x: imgData.x,
+                            y: imgData.y,
+                            image: imgData.img,
+                            width: imgData.width,
+                            height: imgData.height,
+                            scaleX: imgData.scaleX || 1,
+                            scaleY: imgData.scaleY || 1,
+                            rotation: imgData.rotation || 0,
+                            draggable: !imagesLocked
+                        });
+                        bgLayer.add(konvaImg);
+                        bgImages.push(konvaImg);
                     });
+                    bgLayer.batchDraw();
                 }
 
                 // Restore polygons
@@ -765,13 +769,17 @@ const LeftPanelManager = {
                             PolygonManager.updateDragSurface(group, updatedPoints);
                         }
 
-                        // Reassign ID if saved
-                        if (polyData.id) group._id = polyData.id;
+                        // Konva hands out _id from a counter that restarts with the app, so
+                        // reusing the saved id could clash with a rect added later
+                        idMap.set(String(polyData.id), group._id);
 
-                        dirtyPolygons.add(group._id);
+                        // Unchanged polygons must not be re-extracted over their texture
+                        if (polyData.dirty === false) dirtyPolygons.delete(group._id);
                     });
                     polygonLayer.batchDraw();
                 }
+
+                return idMap;
             }
         };
 

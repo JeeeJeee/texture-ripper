@@ -416,6 +416,37 @@ const RightPanelManager = {
         PanZoomManager.initPanning(stage);
         PanZoomManager.initZooming(stage);
 
+        // Snapping and drag undo for a texture in the atlas
+        function addTextureHandlers(konvaImg) {
+            konvaImg.on('dragmove', snapping.handleDragging);
+            konvaImg.on('dragend', snapping.handleDragEnd);
+
+            // Drag undo for extracted textures
+            let dragStartPos = null;
+            konvaImg.on('dragstart', () => {
+                dragStartPos = { x: konvaImg.x(), y: konvaImg.y() };
+            });
+            konvaImg.on('dragend', () => {
+                if (!dragStartPos) return;
+                const start = { ...dragStartPos };
+                const end = { x: konvaImg.x(), y: konvaImg.y() };
+                dragStartPos = null;
+                if (start.x === end.x && start.y === end.y) return;
+                UndoManager.push({
+                    undo: () => {
+                        konvaImg.position(start);
+                        tr.forceUpdate();
+                        stage.batchDraw();
+                    },
+                    redo: () => {
+                        konvaImg.position(end);
+                        tr.forceUpdate();
+                        stage.batchDraw();
+                    }
+                });
+            });
+        }
+
         // API for updating textures
         window.rightPanel = {
             updateTexture: (groupId, textureData) => {
@@ -432,33 +463,7 @@ const RightPanelManager = {
                             draggable: true
                         });
 
-                        konvaImg.on('dragmove', snapping.handleDragging);
-                        konvaImg.on('dragend', snapping.handleDragEnd);
-
-                        // Drag undo for extracted textures
-                        let dragStartPos = null;
-                        konvaImg.on('dragstart', () => {
-                            dragStartPos = { x: konvaImg.x(), y: konvaImg.y() };
-                        });
-                        konvaImg.on('dragend', () => {
-                            if (!dragStartPos) return;
-                            const start = { ...dragStartPos };
-                            const end = { x: konvaImg.x(), y: konvaImg.y() };
-                            dragStartPos = null;
-                            if (start.x === end.x && start.y === end.y) return;
-                            UndoManager.push({
-                                undo: () => {
-                                    konvaImg.position(start);
-                                    tr.forceUpdate();
-                                    stage.batchDraw();
-                                },
-                                redo: () => {
-                                    konvaImg.position(end);
-                                    tr.forceUpdate();
-                                    stage.batchDraw();
-                                }
-                            });
-                        });
+                        addTextureHandlers(konvaImg);
 
                         imageLayer.add(konvaImg);
                         tiedRects[groupId] = konvaImg;
@@ -496,67 +501,60 @@ const RightPanelManager = {
             },
 
             getState: () => {
-                const textures = [];
-                Object.keys(tiedRects).forEach(groupId => {
-                    const img = tiedRects[groupId];
-                    if (img) {
-                        textures.push({
-                            groupId: groupId,
-                            dataURL: SaveManager.imageToDataURL(img),
-                            x: img.x(),
-                            y: img.y(),
-                            width: img.width(),
-                            height: img.height(),
-                            scaleX: img.scaleX(),
-                            scaleY: img.scaleY(),
-                            rotation: img.rotation()
-                        });
-                    }
-                });
+                const textures = Object.keys(tiedRects)
+                    .map(groupId => ({ groupId, img: tiedRects[groupId] }))
+                    .sort((a, b) => a.img.zIndex() - b.img.zIndex())
+                    .map(({ groupId, img }) => ({
+                        groupId,
+                        dataURL: SaveManager.imageToDataURL(img),
+                        x: img.x(),
+                        y: img.y(),
+                        // Only set once resized; otherwise the size follows the image
+                        width: img.attrs.width,
+                        height: img.attrs.height,
+                        scaleX: img.scaleX(),
+                        scaleY: img.scaleY(),
+                        // Flipping moves the origin to the center of the texture
+                        offsetX: img.offsetX(),
+                        offsetY: img.offsetY(),
+                        rotation: img.rotation()
+                    }));
                 return { textures };
             },
 
-            loadState: (state) => {
+            // Expects already decoded images (texData.img).
+            // idMap maps saved polygon ids to the ids of the recreated polygons.
+            loadState: (state, idMap) => {
                 // Clear existing textures
+                tr.nodes([]);
                 Object.keys(tiedRects).forEach(id => {
-                    if (tiedRects[id]) tiedRects[id].destroy();
+                    tiedRects[id].destroy();
                     delete tiedRects[id];
                 });
-                imageLayer.batchDraw();
 
-                console.log(`Loading ${state.textures ? state.textures.length : 0} textures`);
-                if (state.textures) {
-                    state.textures.forEach((texData, i) => {
-                        console.log(`Texture ${i}: groupId=${texData.groupId}, hasDataURL=${!!texData.dataURL}, dataURLLen=${texData.dataURL ? texData.dataURL.length : 0}, w=${texData.width}, h=${texData.height}`);
-                        const img = new Image();
-                        img.onload = () => {
-                            console.log(`Texture ${i} image loaded: ${img.naturalWidth}x${img.naturalHeight}`);
-                            const konvaImg = new Konva.Image({
-                                x: texData.x,
-                                y: texData.y,
-                                image: img,
-                                width: texData.width || img.naturalWidth,
-                                height: texData.height || img.naturalHeight,
-                                scaleX: texData.scaleX || 1,
-                                scaleY: texData.scaleY || 1,
-                                rotation: texData.rotation || 0,
-                                id: `rect_${texData.groupId}`,
-                                draggable: true
-                            });
-
-                            konvaImg.on('dragmove', snapping.handleDragging);
-                            konvaImg.on('dragend', snapping.handleDragEnd);
-
-                            imageLayer.add(konvaImg);
-                            tiedRects[texData.groupId] = konvaImg;
-                            imageLayer.batchDraw();
-                        };
-                        img.onerror = (err) => {
-                            console.error(`Texture ${i} failed to load:`, err);
-                        };
-                        img.src = texData.dataURL;
+                (state.textures || []).forEach(texData => {
+                    // Textures whose polygon is gone keep a key no polygon can get
+                    const groupId = idMap.get(String(texData.groupId)) ?? `orphan_${texData.groupId}`;
+                    const konvaImg = new Konva.Image({
+                        x: texData.x,
+                        y: texData.y,
+                        image: texData.img,
+                        width: texData.width,
+                        height: texData.height,
+                        scaleX: texData.scaleX || 1,
+                        scaleY: texData.scaleY || 1,
+                        offsetX: texData.offsetX || 0,
+                        offsetY: texData.offsetY || 0,
+                        rotation: texData.rotation || 0,
+                        id: `rect_${groupId}`,
+                        draggable: true
                     });
-                }
+
+                    addTextureHandlers(konvaImg);
+                    imageLayer.add(konvaImg);
+                    tiedRects[groupId] = konvaImg;
+                });
+                imageLayer.batchDraw();
             },
 
             updateBackground: () => {

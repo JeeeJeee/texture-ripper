@@ -1,13 +1,27 @@
 // ==================== SAVE/LOAD MANAGER ====================
 const SaveManager = {
-    imageToDataURL(konvaImg, format = 'image/png', quality = 0.92) {
-        const canvas = document.createElement('canvas');
+    imageToDataURL(konvaImg) {
         const htmlImg = konvaImg.image();
+        // Images are loaded from data URLs: store those bytes as they are, so
+        // repeated save/load never recompresses anything or drops transparency
+        if (htmlImg.src && htmlImg.src.startsWith('data:')) return htmlImg.src;
+
+        const canvas = document.createElement('canvas');
         canvas.width = htmlImg.naturalWidth || htmlImg.width;
         canvas.height = htmlImg.naturalHeight || htmlImg.height;
         const ctx = canvas.getContext('2d');
         ctx.drawImage(htmlImg, 0, 0);
-        return canvas.toDataURL(format, quality);
+        return canvas.toDataURL('image/png');
+    },
+
+    // Decode the images of a list of saved items, keeping the list order
+    _decodeImages(items) {
+        return Promise.all((items || []).map(item => new Promise((resolve, reject) => {
+            const img = new Image();
+            img.onload = () => resolve({ ...item, img });
+            img.onerror = () => reject(new Error('Could not decode an image in the project file'));
+            img.src = item.dataURL;
+        })));
     },
 
     _buildState(stageLeft, stageRight) {
@@ -65,10 +79,10 @@ const SaveManager = {
             ipcRenderer.invoke('open-project-dialog').then(filePath => {
                 if (filePath) {
                     FeedbackManager.showSpinner('Loading project...');
-                    setTimeout(() => {
+                    setTimeout(async () => {
                         try {
                             const json = fs.readFileSync(filePath, 'utf8');
-                            self.deserialize(JSON.parse(json), stageLeft, stageRight);
+                            await self.deserialize(JSON.parse(json), stageLeft, stageRight);
                             FeedbackManager.hideSpinner();
                             FeedbackManager.show('Project loaded!');
                         } catch (e) {
@@ -86,9 +100,9 @@ const SaveManager = {
                 const file = e.target.files[0]; if (!file) return;
                 FeedbackManager.showSpinner('Loading project...');
                 const reader = new FileReader();
-                reader.onload = (evt) => {
+                reader.onload = async (evt) => {
                     try {
-                        self.deserialize(JSON.parse(evt.target.result), stageLeft, stageRight);
+                        await self.deserialize(JSON.parse(evt.target.result), stageLeft, stageRight);
                         FeedbackManager.hideSpinner();
                         FeedbackManager.show('Project loaded!');
                     } catch (e) {
@@ -103,15 +117,25 @@ const SaveManager = {
         }
     },
 
-    deserialize(state, stageLeft, stageRight) {
-        if (state.version !== 1) { FeedbackManager.show('Unsupported project file version'); return; }
+    async deserialize(state, stageLeft, stageRight) {
+        if (state.version !== 1) throw new Error(`Unsupported project file version: ${state.version}`);
+
+        // Decode everything up front, so a broken file leaves the current work untouched
+        const [images, textures] = await Promise.all([
+            this._decodeImages(state.leftPanel.images),
+            this._decodeImages(state.rightPanel.textures)
+        ]);
+
         document.getElementById('rightWidth').value = state.atlas.width;
         document.getElementById('rightHeight').value = state.atlas.height;
         document.getElementById('exportTransparent').checked = state.atlas.transparent;
         stageRight.bgRect.width(state.atlas.width);
         stageRight.bgRect.height(state.atlas.height);
         RightPanelManager.toggleTransparency(stageRight, state.atlas.transparent);
-        if (window.leftPanel && window.leftPanel.loadState) window.leftPanel.loadState(state.leftPanel);
-        if (window.rightPanel && window.rightPanel.loadState) window.rightPanel.loadState(state.rightPanel);
+        const idMap = window.leftPanel.loadState({ ...state.leftPanel, images });
+        window.rightPanel.loadState({ ...state.rightPanel, textures }, idMap);
+
+        // The old history refers to objects that no longer exist
+        UndoManager.clear();
     }
 };
