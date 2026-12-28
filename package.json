@@ -5,6 +5,7 @@
   "author": "Maksim Jovovic - Raycastly",
   "main": "main.js",
   "scripts": {
+    "prebuild:win": "node tools/prepare-wincodesign.js",
     "build:win": "electron-builder --win --x64",
     "semantic-release": "semantic-release"
   },
@@ -15,6 +16,11 @@
       "buildResources": "assets",
       "output": "dist"
     },
+    "files": [
+      "**/*",
+      "!tools/**",
+      "!build.bat"
+    ],
     "publish": {
       "provider": "github",
       "owner": "raycastly",
